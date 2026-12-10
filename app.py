@@ -1,64 +1,99 @@
-"""ACCT 3343 - Long Analysis App
-SELL side: accrual / manipulation / distress red flags (STA, SNOA, PMAN, Altman Z)
-BUY side:  quality + value ranks (Gross profitability GPA, Book-to-market B/M)
-Data: universe.csv built in Colab with yfinance (latest annual statements).
-Missing values stay missing: a measure that cannot be computed never raises a flag.
+"""ACCT 3343 - Long Analysis App  ·  "Red Flag Radar"
+SELL side: forensic accounting red flags  (STA, SNOA, Beneish PMAN, Altman Z)
+BUY side : a different analysis - quality + value ranks (GPA, B/M)
+Data     : universe.csv built in Colab with yfinance (latest two annual statements).
+Rule     : missing values stay missing. A measure that cannot be computed never raises a flag or a rank.
 """
+from statistics import NormalDist
+
 import numpy as np
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
-from statistics import NormalDist
 
-st.set_page_config(page_title="ACCT 3343 Analysis App", layout="wide")
+st.set_page_config(page_title="Red Flag Radar · ACCT 3343", page_icon="🛰️", layout="wide")
 
-EXCLUDE = []  # tickers never allowed as recommendations
+EXCLUDE = []  # tickers that may never appear as recommendations
+
+# ---------------------------------------------------------------- look & feel
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap');
+.stApp {background: radial-gradient(1200px 600px at 10% -10%, #16223a 0%, #0b1020 55%, #070a14 100%); color:#e6e9f2;}
+[data-testid="stSidebar"] {background:#0e1528; border-right:1px solid #1f2a44;}
+h1, h2, h3, h4 {font-family:'Space Grotesk', sans-serif !important; letter-spacing:-0.01em;}
+code, .mono {font-family:'JetBrains Mono', monospace !important;}
+.hero {padding:18px 22px; border:1px solid #24314f; border-radius:16px;
+       background:linear-gradient(135deg, rgba(255,77,94,.10), rgba(56,189,248,.08)); margin-bottom:10px;}
+.hero h1 {margin:0; font-size:2.1rem;}
+.hero p {margin:.25rem 0 0; color:#9fb0d0;}
+.kpi {border:1px solid #24314f; border-radius:14px; padding:12px 16px; background:#0f172d;}
+.kpi .v {font-family:'JetBrains Mono',monospace; font-size:1.9rem; font-weight:600;}
+.kpi .l {color:#8a9bbd; font-size:.8rem; text-transform:uppercase; letter-spacing:.08em;}
+.chip {display:inline-block; padding:2px 9px; border-radius:999px; font-size:.75rem; margin:2px 4px 2px 0;
+       font-family:'JetBrains Mono',monospace; border:1px solid;}
+.chip.red {color:#ff6b7a; border-color:#ff6b7a55; background:#ff4d5e14;}
+.chip.ok  {color:#7dd3a0; border-color:#7dd3a055; background:#22c55e10;}
+.chip.na  {color:#8a9bbd; border-color:#8a9bbd44;}
+.why {border-left:3px solid #ff4d5e; padding:6px 12px; margin:6px 0; background:#ff4d5e0d; border-radius:0 8px 8px 0;}
+.why.buy {border-left-color:#38bdf8; background:#38bdf80d;}
+[data-testid="stHeader"] {background:transparent;}
+[data-testid="stWidgetLabel"] p, [data-testid="stWidgetLabel"] label, .stMarkdown, .stCaption, p, li, td, th {color:#d6ddee;}
+[data-testid="stSidebar"] h2 {color:#e6e9f2;}
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {color:#c9d3ea !important;}
+[data-testid="stSliderTickBarMin"], [data-testid="stSliderTickBarMax"] {color:#8a9bbd;}
+[data-testid="stExpander"] details {background:#0f172d; border:1px solid #24314f; border-radius:12px;}
+[data-testid="stExpander"] summary, [data-testid="stExpander"] summary p {color:#e6e9f2 !important; background:#0f172d;}
+button[data-baseweb="tab"] p {color:#9fb0d0; font-size:0.95rem;}
+button[data-baseweb="tab"][aria-selected="true"] p {color:#ff6b7a;}
+[data-testid="stCaptionContainer"] p {color:#8a9bbd !important;}
+.stDownloadButton button {background:#0f172d; color:#e6e9f2; border:1px solid #24314f;}
+</style>
+""", unsafe_allow_html=True)
+
+RED, BLUE, GREY = "#ff4d5e", "#38bdf8", "#3b4766"
+PLOT = dict(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+            font=dict(color="#c9d3ea", family="Space Grotesk, sans-serif"))
 
 
-# ---------------------------------------------------------------- 1. Load data
+# ---------------------------------------------------------------- 1. data
 @st.cache_data
 def load():
-    df = pd.read_csv("universe.csv")
-    df = df.drop_duplicates("ticker").copy()
+    df = pd.read_csv("universe.csv").drop_duplicates("ticker").copy()
     df["sector"] = df["sector"].fillna("Unknown")
+    df["industry"] = df["industry"].fillna("Unknown")
     return df
 
 
-def safe_div(a, b):
-    """Division that leaves a missing value when the denominator is missing, zero or negative."""
-    b = b.where(b > 0)
-    return a / b
-
-
 def ratio(a, b):
-    """Plain ratio (denominator may be negative, e.g. a margin); zero -> missing."""
+    """a / b with a zero denominator treated as missing (no division blow-ups)."""
     return a / b.replace(0, np.nan)
 
 
-# ---------------------------------------------------------------- 2. Measures
+# ---------------------------------------------------------------- 2. course measures
 @st.cache_data
 def add_measures(df):
     d = df.copy()
     ta = d["total_assets"].where(d["total_assets"] > 0)
+    ta_p = d["total_assets_prev"].where(d["total_assets_prev"] > 0)
 
-    # Ch 2 - Gross profitability and book-to-market
+    # Ch 2 · Gross profitability (Novy-Marx) and book-to-market
     d["GPA"] = d["gross_profit"] / ta
     me = d["market_equity"].where(d["market_equity"] > 0)
     d["BM"] = d["common_equity"].where(d["common_equity"] > 0) / me
 
-    # Ch 3 - Simplified scaled total accruals
+    # Ch 3 · Simplified scaled total accruals
     d["STA"] = (d["net_income"] - d["operating_cash_flow"]) / ta
 
-    # Ch 3 - Scaled net operating assets
+    # Ch 3 · Scaled net operating assets (course definitions; absent debt / MI / preferred = 0)
     op_assets = d["total_assets"] - d["cash"]
     op_liab = (d["total_assets"] - d["current_debt"].fillna(0) - d["long_term_debt"].fillna(0)
-               - d["minority_interest"].fillna(0) - d["preferred_stock"].fillna(0)
-               - d["common_equity"])  # debt/MI/preferred absent on the statement = 0 (course rule)
+               - d["minority_interest"].fillna(0) - d["preferred_stock"].fillna(0) - d["common_equity"])
     d["SNOA"] = (op_assets - op_liab) / ta
 
-    # Ch 3 - Beneish probability of manipulation (8-variable probit, PMAN)
+    # Ch 3 · Beneish probability of manipulation (8-variable probit)
     s, sp = d["revenue"], d["revenue_prev"]
-    ta_p = d["total_assets_prev"].where(d["total_assets_prev"] > 0)
     d["DSRI"] = ratio(d["receivables"] / s, d["receivables_prev"] / sp)
     d["GMI"] = ratio(d["gross_profit_prev"] / sp, d["gross_profit"] / s)
     d["AQI"] = ratio(1 - (d["current_assets"] + d["net_ppe"]) / ta,
@@ -67,153 +102,369 @@ def add_measures(df):
     dep, dep_p = d["depreciation"].abs(), d["depreciation_prev"].abs()
     d["DEPI"] = ratio(dep_p / (dep_p + d["net_ppe_prev"]), dep / (dep + d["net_ppe"]))
     d["SGAI"] = ratio(d["sga"] / s, d["sga_prev"] / sp)
-    d["TATA"] = (d["net_income"] - d["operating_cash_flow"]) / ta
+    d["TATA"] = d["STA"]
     d["LVGI"] = ratio((d["current_liabilities"] + d["long_term_debt"]) / ta,
                       (d["current_liabilities_prev"] + d["long_term_debt_prev"]) / ta_p)
-    probit = (-4.84 + 0.920 * d["DSRI"] + 0.528 * d["GMI"] + 0.404 * d["AQI"]
-              + 0.892 * d["SGI"] + 0.115 * d["DEPI"] - 0.172 * d["SGAI"]
-              + 4.679 * d["TATA"] - 0.327 * d["LVGI"])
+    probit = (-4.84 + 0.920 * d["DSRI"] + 0.528 * d["GMI"] + 0.404 * d["AQI"] + 0.892 * d["SGI"]
+              + 0.115 * d["DEPI"] - 0.172 * d["SGAI"] + 4.679 * d["TATA"] - 0.327 * d["LVGI"])
     nd = NormalDist()
-    d["PMAN"] = probit.map(lambda z: nd.cdf(z) if pd.notna(z) else np.nan)
+    d["PMAN"] = probit.map(lambda z: nd.cdf(z) if pd.notna(z) else np.nan).astype(float)
 
-    # Ch 4 - Altman Z (X1-X4 as % with 0.012/0.014/0.033/0.006 = ratios with 1.2/1.4/3.3/0.6)
+    # Ch 4 · Altman Z  (0.012/0.014/0.033/0.006/0.999 with X1-X4 in % == 1.2/1.4/3.3/0.6/1.0 with ratios)
     wc = d["working_capital"].fillna(d["current_assets"] - d["current_liabilities"])
     tl = d["total_liabilities"].where(d["total_liabilities"] > 0)
-    d["AltmanZ"] = (1.2 * wc / ta + 1.4 * d["retained_earnings"] / ta + 3.3 * d["ebit"] / ta
-                    + 0.6 * d["market_equity"] / tl + 1.0 * d["revenue"] / ta)
+    d["X1"], d["X2"], d["X3"] = wc / ta, d["retained_earnings"] / ta, d["ebit"] / ta
+    d["X4"], d["X5"] = d["market_equity"] / tl, d["revenue"] / ta
+    d["AltmanZ"] = 1.2 * d["X1"] + 1.4 * d["X2"] + 3.3 * d["X3"] + 0.6 * d["X4"] + 1.0 * d["X5"]
+    d["mcap"] = d["market_cap_now"].fillna(d["market_equity"])
     return d
 
 
 raw = add_measures(load())
+MEASURES = {"STA": "Scaled total accruals", "SNOA": "Scaled net operating assets",
+            "PMAN": "Beneish P(manipulation)", "AltmanZ": "Altman Z", "GPA": "Gross profitability",
+            "BM": "Book-to-market"}
 
-# ---------------------------------------------------------------- 3. Sidebar filters
-st.sidebar.header("Universe filters")
-sectors = sorted(raw["sector"].unique())
-default_sectors = [s for s in sectors if s not in ("Financial Services", "Real Estate")]
-pick_sectors = st.sidebar.multiselect("Sectors to include", sectors, default=default_sectors,
-                                      help="Banks, insurers and REITs are excluded by default: "
-                                           "accruals, NOA and Altman Z are not built for their balance sheets.")
-min_cap = st.sidebar.slider("Minimum market cap ($ billions)", 0.0, 50.0, 0.3, 0.1)
+# ---------------------------------------------------------------- 3. presets + sidebar
+PRESETS = {
+    "Course default":   dict(sta=10, snoa=10, pman=10, z=1.81, n=2, gpa=70, bm=50),
+    "Forensic Hawk 🦅": dict(sta=20, snoa=20, pman=20, z=1.81, n=1, gpa=80, bm=60),
+    "Distress Hunter":  dict(sta=5,  snoa=5,  pman=5,  z=2.99, n=1, gpa=60, bm=40),
+    "Deep Value":       dict(sta=10, snoa=10, pman=10, z=1.81, n=2, gpa=50, bm=80),
+}
+KEYS = {"sta": 10, "snoa": 10, "pman": 10, "z": 1.81, "n": 2, "gpa": 70, "bm": 50}
+for k, v in KEYS.items():
+    st.session_state.setdefault(k, v)
 
-st.sidebar.header("SELL red flags")
-sta_pct = st.sidebar.slider("STA: flag the top x% (highest accruals)", 1, 50, 10)
-snoa_pct = st.sidebar.slider("SNOA: flag the top x% (most bloated balance sheet)", 1, 50, 10)
-pman_pct = st.sidebar.slider("PMAN: flag the top x% (highest manipulation probability)", 1, 50, 10)
-z_cut = st.sidebar.slider("Altman Z: flag below", 0.0, 4.0, 1.81, 0.01)
-n_req = st.sidebar.slider("Red flags required for SELL", 1, 4, 2)
 
-st.sidebar.header("BUY screen")
-gpa_min = st.sidebar.slider("GPA: minimum percentile", 0, 95, 70, 5)
-bm_min = st.sidebar.slider("B/M: minimum percentile", 0, 95, 50, 5)
-top_n = st.sidebar.slider("Show top N BUY names", 5, 50, 20)
+def apply_preset():
+    for k, v in PRESETS[st.session_state["preset"]].items():
+        st.session_state[k] = v
 
-# ---------------------------------------------------------------- 4. Screen
-u = raw[raw["sector"].isin(pick_sectors)]
-cap = u["market_cap_now"].fillna(u["market_equity"])
-u = u[cap >= min_cap * 1e9].copy()
-u = u[~u["ticker"].isin(EXCLUDE)]
 
-# Percentiles are computed inside the screened universe, so every filter moves them.
-for m in ["STA", "SNOA", "PMAN", "GPA", "BM"]:
-    u[m + "_pct"] = u[m].rank(pct=True) * 100
+st.sidebar.markdown("## 🛰️ Red Flag Radar")
+st.sidebar.selectbox("Strategy preset", list(PRESETS), key="preset", on_change=apply_preset,
+                     help="One click re-tunes every slider below. You can still adjust any slider afterwards.")
 
-u["flag_STA"] = u["STA_pct"] > 100 - sta_pct
-u["flag_SNOA"] = u["SNOA_pct"] > 100 - snoa_pct
-u["flag_PMAN"] = u["PMAN_pct"] > 100 - pman_pct
-u["flag_Z"] = u["AltmanZ"] < z_cut           # NaN < x is False: missing never flags
-flags = ["flag_STA", "flag_SNOA", "flag_PMAN", "flag_Z"]
-u["red_flags"] = u[flags].sum(axis=1)
-u["SELL"] = u["red_flags"] >= n_req
+with st.sidebar.expander("🌐 Universe", expanded=True):
+    sectors = sorted(raw["sector"].unique())
+    default_sectors = [s for s in sectors if s not in ("Financial Services", "Real Estate")]
+    pick_sectors = st.multiselect("Sectors to include", sectors, default=default_sectors,
+                                  help="Banks, insurers and REITs are off by default: accruals, NOA and "
+                                       "Altman Z assume an industrial balance sheet.")
+    min_cap = st.slider("Minimum market cap ($B)", 0.0, 50.0, 0.3, 0.1)
 
-u["buy_score"] = u[["GPA_pct", "BM_pct"]].mean(axis=1, skipna=False)
-buy_pool = u[(u["GPA_pct"] >= gpa_min) & (u["BM_pct"] >= bm_min) & (u["gross_profit"] > 0) & ~u["SELL"]]
-buy = buy_pool.sort_values("buy_score", ascending=False).head(top_n)
-u["BUY"] = u["ticker"].isin(buy["ticker"])
-sell = u[u["SELL"]].sort_values(["red_flags", "STA"], ascending=False)
+with st.sidebar.expander("🚩 SELL red flags", expanded=True):
+    sta_pct = st.slider("STA · flag top x %", 1, 50, key="sta")
+    snoa_pct = st.slider("SNOA · flag top x %", 1, 50, key="snoa")
+    pman_pct = st.slider("PMAN · flag top x %", 1, 50, key="pman")
+    z_cut = st.slider("Altman Z · flag below", 0.0, 4.0, step=0.01, key="z")
+    n_req = st.slider("Red flags required for SELL", 1, 4, key="n")
 
-# ---------------------------------------------------------------- 5. Show
-st.title("Overvalued-stock screener: SELL and BUY candidates")
-st.caption("ACCT 3343 Financial Accounting Analysis · latest annual statements via yfinance")
-c1, c2, c3 = st.columns(3)
-c1.metric("Companies screened", len(u))
-c2.metric("SELL candidates", len(sell))
-c3.metric("BUY candidates", len(buy))
+with st.sidebar.expander("💎 BUY screen", expanded=True):
+    gpa_min = st.slider("GPA · minimum percentile", 0, 95, step=5, key="gpa")
+    bm_min = st.slider("B/M · minimum percentile", 0, 95, step=5, key="bm")
+    w_gpa = st.slider("Weight on quality (GPA) vs value (B/M)", 0.0, 1.0, 0.5, 0.05)
+    top_n = st.slider("Show top N BUY names", 5, 50, 20)
 
-fmt = {"STA": "{:.3f}", "SNOA": "{:.2f}", "PMAN": "{:.3f}", "AltmanZ": "{:.2f}",
-       "GPA": "{:.3f}", "BM": "{:.2f}", "buy_score": "{:.1f}", "GPA_pct": "{:.0f}", "BM_pct": "{:.0f}"}
-left, right = st.columns(2)
-with left:
-    st.subheader("SELL candidates")
-    st.caption("Earnings-quality and distress red flags. ✔ = flag raised.")
-    show = sell[["ticker", "company_name", "sector", "red_flags", "STA", "SNOA", "PMAN", "AltmanZ"] + flags]
-    st.dataframe(show.style.format(fmt, na_rep="n/a"), hide_index=True, width="stretch")
-with right:
-    st.subheader("BUY candidates")
-    st.caption("Different analysis: quality (GPA) + cheapness (B/M); SELL-flagged names removed.")
-    show = buy[["ticker", "company_name", "sector", "buy_score", "GPA", "GPA_pct", "BM", "BM_pct"]]
-    st.dataframe(show.style.format(fmt, na_rep="n/a"), hide_index=True, width="stretch")
 
-st.subheader("Quality vs. accruals")
-u["Group"] = np.select([u["SELL"], u["BUY"]], ["SELL", "BUY"], "Neither")
-plot = u.dropna(subset=["GPA", "STA"])
-fig = px.scatter(plot, x="STA", y="GPA", color="Group", hover_name="ticker",
-                 hover_data={"company_name": True, "red_flags": True, "BM": ":.2f"},
-                 color_discrete_map={"SELL": "#c0392b", "BUY": "#1f6fb2", "Neither": "#c8c8c8"},
-                 range_x=[plot["STA"].quantile(0.01), plot["STA"].quantile(0.99)],
-                 range_y=[plot["GPA"].quantile(0.01), plot["GPA"].quantile(0.99)])
-st.plotly_chart(fig, width="stretch")
+# ---------------------------------------------------------------- 4. screen engine
+def screen(base, sta_pct, snoa_pct, pman_pct, z_cut, n_req, gpa_min, bm_min, w_gpa, top_n):
+    u = base.copy()
+    for m in ["STA", "SNOA", "PMAN", "GPA", "BM"]:
+        u[m + "_pct"] = u[m].rank(pct=True) * 100       # NaN stays NaN
+    u["flag_STA"] = u["STA_pct"] > 100 - sta_pct
+    u["flag_SNOA"] = u["SNOA_pct"] > 100 - snoa_pct
+    u["flag_PMAN"] = u["PMAN_pct"] > 100 - pman_pct
+    u["flag_Z"] = u["AltmanZ"] < z_cut                   # NaN < x is False
+    u["red_flags"] = u[FLAGS].sum(axis=1)
+    u["SELL"] = u["red_flags"] >= n_req
+    u["buy_score"] = w_gpa * u["GPA_pct"] + (1 - w_gpa) * u["BM_pct"]
+    pool = u[(u["GPA_pct"] >= gpa_min) & (u["BM_pct"] >= bm_min) & (u["gross_profit"] > 0) & ~u["SELL"]]
+    buy_t = pool.sort_values("buy_score", ascending=False).head(top_n)["ticker"]
+    u["BUY"] = u["ticker"].isin(buy_t)
+    u["Group"] = np.select([u["SELL"], u["BUY"]], ["SELL", "BUY"], "Neither")
+    return u
 
-st.subheader("Company drill-down")
-choice = st.selectbox("Pick a company", u.sort_values("ticker")["ticker"] + " - " + u.sort_values("ticker")["company_name"].fillna(""))
-row = u[u["ticker"] == choice.split(" - ")[0]].iloc[0]
-a, b = st.columns(2)
-with a:
-    st.markdown("**SELL measures**")
-    st.dataframe(pd.DataFrame({
-        "Value": [row["STA"], row["SNOA"], row["PMAN"], row["AltmanZ"]],
-        "Percentile": [row["STA_pct"], row["SNOA_pct"], row["PMAN_pct"], np.nan],
-        "Flag": [row[f] for f in flags]}, index=["STA", "SNOA", "PMAN", "Altman Z"]).round(3))
-    st.markdown("**Beneish components**")
-    st.dataframe(row[["DSRI", "GMI", "AQI", "SGI", "DEPI", "SGAI", "TATA", "LVGI"]].astype(float).round(3).to_frame("Index"))
-with b:
-    st.markdown("**BUY measures**")
-    st.dataframe(pd.DataFrame({"Value": [row["GPA"], row["BM"]],
-                               "Percentile": [row["GPA_pct"], row["BM_pct"]]},
-                              index=["GPA", "B/M"]).round(3))
-    st.write(f"Sector: {row['sector']} · Industry: {row['industry']} · Fiscal year end: {row['fiscal_period_end']}")
-    st.write(f"Status: **{row['Group']}** · red flags: {int(row['red_flags'])}")
 
-st.subheader("Investment conclusions")
-st.markdown("""
-**SELL case** *(written by Adam)*
+FLAGS = ["flag_STA", "flag_SNOA", "flag_PMAN", "flag_Z"]
+base = raw[raw["sector"].isin(pick_sectors) & (raw["mcap"] >= min_cap * 1e9) & ~raw["ticker"].isin(EXCLUDE)]
+u = screen(base, sta_pct, snoa_pct, pman_pct, z_cut, n_req, gpa_min, bm_min, w_gpa, top_n)
+sell = u[u["SELL"]].sort_values(["red_flags", "PMAN"], ascending=False)
+buy = u[u["BUY"]].sort_values("buy_score", ascending=False)
+
+# ---------------------------------------------------------------- 5. header
+st.markdown(f"""
+<div class="hero"><h1>🛰️ Red Flag Radar</h1>
+<p>Forensic-accounting screen for overvalued stocks · SELL = earnings-quality &amp; distress red flags ·
+BUY = quality + value · preset: <b>{st.session_state['preset']}</b></p></div>""", unsafe_allow_html=True)
+
+
+def kpi(col, label, value, color="#e6e9f2"):
+    col.markdown(f'<div class="kpi"><div class="l">{label}</div><div class="v" style="color:{color}">{value}</div></div>',
+                 unsafe_allow_html=True)
+
+
+k = st.columns(5)
+kpi(k[0], "Companies screened", f"{len(u):,}")
+kpi(k[1], "SELL candidates", len(sell), RED)
+kpi(k[2], "BUY candidates", len(buy), BLUE)
+kpi(k[3], "Avg flags · SELL list", f"{sell['red_flags'].mean():.1f}" if len(sell) else "–", RED)
+kpi(k[4], "Median GPA · BUY list", f"{buy['GPA'].median():.2f}" if len(buy) else "–", BLUE)
+st.write("")
+
+tabs = st.tabs(["📋 Screener", "🔬 Forensic Lab", "🗺️ Sector Map", "🎛️ Sensitivity",
+                "⚔️ Head-to-Head", "📝 Conclusions", "📚 Methodology & Data"])
+
+fmt = {"STA": "{:.3f}", "SNOA": "{:.2f}", "PMAN": "{:.3f}", "AltmanZ": "{:.2f}", "GPA": "{:.3f}",
+       "BM": "{:.2f}", "buy_score": "{:.1f}", "GPA_pct": "{:.0f}", "BM_pct": "{:.0f}", "mcap_b": "{:.1f}"}
+
+# ---------------------------------------------------------------- tab 1 · screener
+with tabs[0]:
+    left, right = st.columns(2)
+    with left:
+        st.markdown("#### 🚩 SELL candidates")
+        st.caption("Ranked by number of red flags, then manipulation probability.")
+        t = sell.assign(mcap_b=sell["mcap"] / 1e9)[["ticker", "company_name", "sector", "red_flags", "STA", "SNOA",
+                                                     "PMAN", "AltmanZ", "mcap_b"] + FLAGS]
+        st.dataframe(t.style.format(fmt, na_rep="n/a").background_gradient(subset=["red_flags"], cmap="Reds"),
+                     hide_index=True, width="stretch", height=420)
+        st.download_button("⬇️ Download SELL list (CSV)", t.to_csv(index=False), "sell_candidates.csv")
+    with right:
+        st.markdown("#### 💎 BUY candidates")
+        st.caption("Different analysis: quality + cheapness ranks; anything SELL-flagged is removed.")
+        t = buy.assign(mcap_b=buy["mcap"] / 1e9)[["ticker", "company_name", "sector", "buy_score", "GPA",
+                                                   "GPA_pct", "BM", "BM_pct", "mcap_b"]]
+        st.dataframe(t.style.format(fmt, na_rep="n/a").background_gradient(subset=["buy_score"], cmap="Blues"),
+                     hide_index=True, width="stretch", height=420)
+        st.download_button("⬇️ Download BUY list (CSV)", t.to_csv(index=False), "buy_candidates.csv")
+
+    st.markdown("#### 🔭 Explore the universe")
+    c1, c2, c3, c4 = st.columns(4)
+    opts = list(MEASURES)
+    xm = c1.selectbox("X axis", opts, index=opts.index("STA"), format_func=lambda m: f"{m} · {MEASURES[m]}")
+    ym = c2.selectbox("Y axis", opts, index=opts.index("GPA"), format_func=lambda m: f"{m} · {MEASURES[m]}")
+    size_by_cap = c3.toggle("Bubble size = market cap", True)
+    clip = c4.toggle("Trim extreme 1% outliers", True)
+    p = u.dropna(subset=[xm, ym]).copy()
+    if clip:
+        for m in {xm, ym}:
+            lo, hi = p[m].quantile([0.01, 0.99])
+            p = p[p[m].between(lo, hi)]
+    fig = px.scatter(p, x=xm, y=ym, color="Group", hover_name="ticker",
+                     size=np.sqrt(p["mcap"].clip(lower=1)) if size_by_cap else None, size_max=28,
+                     hover_data={"company_name": True, "red_flags": True, "sector": True},
+                     color_discrete_map={"SELL": RED, "BUY": BLUE, "Neither": GREY},
+                     category_orders={"Group": ["SELL", "BUY", "Neither"]})
+    fig.update_layout(**PLOT, height=520, legend=dict(orientation="h", y=1.05))
+    st.plotly_chart(fig, width="stretch")
+
+# ---------------------------------------------------------------- tab 2 · forensic lab
+BENEISH_FLAG = {"DSRI": 1.465, "GMI": 1.193, "AQI": 1.254, "SGI": 1.607, "DEPI": 1.077,
+                "SGAI": 1.041, "LVGI": 1.111}   # Beneish (1999) average for manipulators
+
+
+def why(row):
+    out = []
+    if row["flag_STA"]:
+        out.append(f"<b>Accruals:</b> earnings exceed operating cash flow by {row['STA']:.1%} of assets "
+                   f"(top {100 - row['STA_pct']:.0f}% of the universe). Profits are not turning into cash.")
+    if row["flag_SNOA"]:
+        out.append(f"<b>Bloated balance sheet:</b> net operating assets are {row['SNOA']:.0%} of total assets "
+                   f"(top {100 - row['SNOA_pct']:.0f}%). Past accruals have piled up as operating assets.")
+    if row["flag_PMAN"]:
+        hot = [k for k, v in BENEISH_FLAG.items() if pd.notna(row[k]) and row[k] > v]
+        out.append(f"<b>Manipulation risk:</b> Beneish PMAN = {row['PMAN']:.3f} (top {100 - row['PMAN_pct']:.0f}%)"
+                   + (f"; indices above the manipulator average: {', '.join(hot)}." if hot else "."))
+    if row["flag_Z"]:
+        out.append(f"<b>Distress:</b> Altman Z = {row['AltmanZ']:.2f}, below the {z_cut:.2f} cutoff.")
+    return out
+
+
+with tabs[1]:
+    names = u.sort_values("ticker")
+    labels = names["ticker"] + " · " + names["company_name"].fillna("")
+    default = labels[names["ticker"] == sell["ticker"].iloc[0]].index[0] if len(sell) else labels.index[0]
+    choice = st.selectbox("🔍 Search any company", labels, index=list(labels.index).index(default))
+    row = u[u["ticker"] == choice.split(" · ")[0]].iloc[0]
+    status_color = {"SELL": RED, "BUY": BLUE}.get(row["Group"], "#8a9bbd")
+    st.markdown(f"### {row['ticker']} · {row['company_name']}  "
+                f"<span class='chip' style='color:{status_color};border-color:{status_color}'>{row['Group']}</span>",
+                unsafe_allow_html=True)
+    st.caption(f"{row['sector']} · {row['industry']} · FY end {row['fiscal_period_end']} · "
+               f"market cap ${row['mcap'] / 1e9:,.1f}B")
+
+    chips = ""
+    for f, name in zip(FLAGS, ["STA", "SNOA", "PMAN", "Altman Z"]):
+        val = row[{"flag_STA": "STA", "flag_SNOA": "SNOA", "flag_PMAN": "PMAN", "flag_Z": "AltmanZ"}[f]]
+        cls = "na" if pd.isna(val) else ("red" if row[f] else "ok")
+        chips += f"<span class='chip {cls}'>{'🚩' if cls == 'red' else ('·' if cls == 'na' else '✓')} {name}</span>"
+    st.markdown(chips, unsafe_allow_html=True)
+
+    a, b = st.columns([1.1, 1])
+    with a:
+        st.markdown("**Profile vs. sector median** (percentile within the screened universe)")
+        peers = u[u["sector"] == row["sector"]]
+        axes = ["STA", "SNOA", "PMAN", "GPA", "BM"]
+        mine = [row[m + "_pct"] for m in axes]
+        med = [peers[m + "_pct"].median() for m in axes]
+        z_pct = (u["AltmanZ"] <= row["AltmanZ"]).mean() * 100 if pd.notna(row["AltmanZ"]) else np.nan
+        mine.append(100 - z_pct if pd.notna(z_pct) else np.nan)
+        med.append(100 - (u["AltmanZ"] <= peers["AltmanZ"].median()).mean() * 100)
+        cats = axes + ["Distress (inv. Z)"]
+        rf = go.Figure()
+        rf.add_trace(go.Scatterpolar(r=med + [med[0]], theta=cats + [cats[0]], name=f"{row['sector']} median",
+                                     line=dict(color="#8a9bbd", dash="dot")))
+        rf.add_trace(go.Scatterpolar(r=[np.nan_to_num(x) for x in mine] + [np.nan_to_num(mine[0])],
+                                     theta=cats + [cats[0]], name=row["ticker"], fill="toself",
+                                     line=dict(color=status_color)))
+        rf.update_layout(**PLOT, height=420, polar=dict(radialaxis=dict(range=[0, 100], gridcolor="#24314f"),
+                                                         angularaxis=dict(gridcolor="#24314f"), bgcolor="rgba(0,0,0,0)"))
+        st.plotly_chart(rf, width="stretch")
+    with b:
+        st.markdown("**Beneish indices vs. the average manipulator**")
+        comp = pd.DataFrame({"Index": list(BENEISH_FLAG), "Company": [row[k] for k in BENEISH_FLAG],
+                             "Manipulator avg": list(BENEISH_FLAG.values())})
+        bf = go.Figure()
+        bf.add_bar(x=comp["Index"], y=comp["Company"],
+                   marker_color=[RED if (pd.notna(c) and c > m) else BLUE for c, m in zip(comp["Company"], comp["Manipulator avg"])],
+                   name=row["ticker"])
+        bf.add_scatter(x=comp["Index"], y=comp["Manipulator avg"], mode="markers", name="Manipulator avg",
+                       marker=dict(symbol="line-ew-open", size=26, color="#ffd166", line=dict(width=3)))
+        bf.update_layout(**PLOT, height=300, legend=dict(orientation="h", y=1.15), yaxis_title="index")
+        st.plotly_chart(bf, width="stretch")
+        st.markdown(f"PMAN **{row['PMAN']:.3f}** · TATA **{row['TATA']:.3f}** · Altman Z **{row['AltmanZ']:.2f}**"
+                    if pd.notna(row["PMAN"]) and pd.notna(row["AltmanZ"]) else "Some inputs are missing for this company: n/a values never raise a flag.")
+
+    st.markdown("**🧾 Why the model says what it says**")
+    reasons = why(row)
+    if reasons:
+        for r in reasons:
+            st.markdown(f"<div class='why'>{r}</div>", unsafe_allow_html=True)
+    else:
+        st.markdown("<div class='why buy'>No red flags at the current settings.</div>", unsafe_allow_html=True)
+    if row["BUY"]:
+        st.markdown(f"<div class='why buy'><b>BUY:</b> gross profitability in the {row['GPA_pct']:.0f}th percentile and "
+                    f"book-to-market in the {row['BM_pct']:.0f}th percentile: a profitable business at a cheap price.</div>",
+                    unsafe_allow_html=True)
+    with st.expander("Altman Z build-up"):
+        zt = pd.DataFrame({"Ratio": ["X1 WC/TA", "X2 RE/TA", "X3 EBIT/TA", "X4 MVE/TL", "X5 Sales/TA"],
+                           "Value": [row["X1"], row["X2"], row["X3"], row["X4"], row["X5"]],
+                           "Weight": [1.2, 1.4, 3.3, 0.6, 1.0]})
+        zt["Contribution"] = zt["Value"] * zt["Weight"]
+        st.dataframe(zt.round(3), hide_index=True, width="stretch")
+
+# ---------------------------------------------------------------- tab 3 · sector map
+with tabs[2]:
+    g = u.groupby("sector").agg(companies=("ticker", "size"), SELL=("SELL", "sum"), BUY=("BUY", "sum"),
+                                STA=("flag_STA", "mean"), SNOA=("flag_SNOA", "mean"),
+                                PMAN=("flag_PMAN", "mean"), Z=("flag_Z", "mean")).reset_index()
+    c1, c2 = st.columns([1.3, 1])
+    with c1:
+        st.markdown("**Where do the red flags cluster?** Share of each sector tripping each flag")
+        hm = g.set_index("sector")[["STA", "SNOA", "PMAN", "Z"]] * 100
+        hf = px.imshow(hm, text_auto=".0f", color_continuous_scale=["#0f172d", "#7a1f2b", RED], aspect="auto",
+                       labels=dict(color="% flagged"))
+        hf.update_layout(**PLOT, height=460)
+        st.plotly_chart(hf, width="stretch")
+    with c2:
+        st.markdown("**SELL vs BUY names by sector**")
+        long = g.melt(id_vars="sector", value_vars=["SELL", "BUY"], var_name="Side", value_name="n")
+        bf = px.bar(long, y="sector", x="n", color="Side", orientation="h", barmode="group",
+                    color_discrete_map={"SELL": RED, "BUY": BLUE})
+        bf.update_layout(**PLOT, height=460, yaxis_title=None)
+        st.plotly_chart(bf, width="stretch")
+    tm = u[u["Group"] != "Neither"]
+    if len(tm):
+        st.markdown("**Candidate map** (box size = market cap)")
+        tf = px.treemap(tm, path=["Group", "sector", "ticker"], values=tm["mcap"].clip(lower=1),
+                        color="Group", color_discrete_map={"SELL": RED, "BUY": BLUE, "(?)": GREY})
+        tf.update_layout(**PLOT, height=480, margin=dict(t=10, l=0, r=0, b=0))
+        st.plotly_chart(tf, width="stretch")
+
+# ---------------------------------------------------------------- tab 4 · sensitivity
+with tabs[3]:
+    st.markdown("**How robust is the SELL list?** Every cell re-runs the full screen with that combination; "
+                "the other settings stay as in the sidebar.")
+    pcts = [5, 10, 15, 20, 25, 30]
+    grid = pd.DataFrame(index=[f"N ≥ {n}" for n in range(1, 5)], columns=[f"top {p}%" for p in pcts], dtype=float)
+    for n in range(1, 5):
+        for pc in pcts:
+            r = screen(base, pc, pc, pc, z_cut, n, gpa_min, bm_min, w_gpa, top_n)
+            grid.loc[f"N ≥ {n}", f"top {pc}%"] = r["SELL"].sum()
+    sf = px.imshow(grid, text_auto=".0f", color_continuous_scale=["#0f172d", RED], aspect="auto",
+                   labels=dict(x="Percentile cutoff used for STA, SNOA and PMAN", y="Red flags required", color="SELL names"))
+    sf.update_layout(**PLOT, height=380)
+    st.plotly_chart(sf, width="stretch")
+    st.markdown("**Persistence:** names that stay SELL across every cell with N ≥ 2. These are the most robust calls.")
+    sets = [set(screen(base, pc, pc, pc, z_cut, n, gpa_min, bm_min, w_gpa, top_n).query("SELL")["ticker"])
+            for n in (2, 3) for pc in pcts]
+    sets = [s for s in sets if s]
+    core = set.intersection(*sets) if sets else set()
+    st.write(", ".join(sorted(core)) if core else "No name survives every setting; loosen N or the cutoffs.")
+
+# ---------------------------------------------------------------- tab 5 · head to head
+with tabs[4]:
+    pick = st.multiselect("Compare up to 4 companies", labels,
+                          default=list(labels[names["ticker"].isin(list(sell["ticker"][:1]) + list(buy["ticker"][:1]))])[:2],
+                          max_selections=4)
+    if pick:
+        cmp = u[u["ticker"].isin([p.split(" · ")[0] for p in pick])].set_index("ticker")
+        show = cmp[["Group", "red_flags", "STA", "SNOA", "PMAN", "AltmanZ", "GPA", "BM", "buy_score"]].copy()
+        for c in show.columns[1:]:
+            show[c] = show[c].map(lambda x: "n/a" if pd.isna(x) else f"{x:.3f}".rstrip("0").rstrip("."))
+        st.dataframe(show.T.astype(str), width="stretch")
+        long = cmp[[m + "_pct" for m in ["STA", "SNOA", "PMAN", "GPA", "BM"]]].reset_index().melt(id_vars="ticker")
+        long["variable"] = long["variable"].str.replace("_pct", "")
+        hf = px.bar(long, x="variable", y="value", color="ticker", barmode="group",
+                    labels=dict(value="percentile", variable=""))
+        hf.update_layout(**PLOT, height=380)
+        st.plotly_chart(hf, width="stretch")
+
+# ---------------------------------------------------------------- tab 6 · conclusions
+with tabs[5]:
+    st.markdown("""
+### 🚩 SELL case
+*(Written by Adam.)*
 
 _To be written._
 
-**BUY case** *(written by Adam)*
+### 💎 BUY case
+*(Written by Adam.)*
 
 _To be written._
 """)
 
-with st.expander("Methodology and formulas"):
+# ---------------------------------------------------------------- tab 7 · methodology
+with tabs[6]:
     st.markdown(r"""
-**Universe.** ~1,000 largest US-listed companies (NASDAQ + NYSE, market cap ≥ \$300M) from the Yahoo
-screener, latest annual statements. Financial Services and Real Estate are excluded by default because
-accruals, net operating assets and Altman Z assume an industrial balance sheet.
+**Universe.** The ~1,000 largest US-listed companies (NASDAQ + NYSE, market cap ≥ \$300M) from the Yahoo screener;
+latest and prior annual statements. Financial Services and Real Estate are excluded by default because accruals,
+net operating assets and Altman Z assume an industrial balance sheet.
 
-**SELL – earnings quality and distress (Ch 3–4).** Each measure is a red flag:
-- STA = (Net income − Operating cash flow) / Total assets — flag the top x%.
-- SNOA = (Operating assets − Operating liabilities) / Total assets, where Operating assets = Total assets − Cash
-  and Operating liabilities = Total assets − ST debt − LT debt − Minority interest − Preferred stock − Common equity — flag the top x%.
-- PMAN = Φ(−4.84 + 0.920 DSRI + 0.528 GMI + 0.404 AQI + 0.892 SGI + 0.115 DEPI − 0.172 SGAI + 4.679 TATA − 0.327 LVGI) — flag the top x%.
-- Altman Z = 1.2 X1 + 1.4 X2 + 3.3 X3 + 0.6 X4 + 1.0 X5 (X1 WC/TA, X2 RE/TA, X3 EBIT/TA, X4 MV equity/total liabilities,
-  X5 Sales/TA) — equivalent to the 0.012/0.014/0.033/0.006/0.999 form with X1–X4 in percent; flag below the cutoff (1.81).
-- A company is a SELL candidate when it has at least N red flags.
+**SELL: forensic red flags (Ch 3–4)**
+| Measure | Formula | Flag |
+|---|---|---|
+| STA | (Net income − Operating cash flow) / Total assets | top x % |
+| SNOA | (Operating assets − Operating liabilities) / Total assets; OA = TA − Cash; OL = TA − ST debt − LT debt − Minority interest − Preferred − Common equity | top x % |
+| PMAN | Φ(−4.84 + 0.920 DSRI + 0.528 GMI + 0.404 AQI + 0.892 SGI + 0.115 DEPI − 0.172 SGAI + 4.679 TATA − 0.327 LVGI) | top x % |
+| Altman Z | 1.2 X1 + 1.4 X2 + 3.3 X3 + 0.6 X4 + 1.0 X5 (= 0.012/0.014/0.033/0.006/0.999 form with X1–X4 in %) | below cutoff (1.81) |
 
-**BUY – quality and value (Ch 2), a different analysis.** GPA = Gross profit / Total assets; B/M = Book equity /
-Market equity (shares × close at fiscal year end). Both are ranked as percentiles; companies must clear both
-minimum percentiles and are ranked on the average. Any SELL-flagged company is removed.
+A company is a SELL candidate when it trips at least **N** flags.
 
-**Missing data.** Nothing is filled with zero, except debt, minority interest and preferred stock that are absent
-from the statement (course rule for SNOA). A measure that cannot be computed is shown as n/a and never raises a flag
-or a BUY rank. Percentiles are computed only within the companies left after the filters.
+**BUY: a different analysis (Ch 2).** GPA = Gross profit / Total assets (quality); B/M = Book equity / Market equity
+(value; market equity = shares × close at fiscal year end). Both must clear their minimum percentile; names are ranked
+on a weighted average of the two percentiles. Any SELL-flagged company is removed.
+
+**Missing data.** Nothing is filled with zero, except debt, minority interest and preferred stock that are absent from
+the balance sheet (course rule for SNOA). A measure that cannot be computed shows as n/a and never raises a flag or a
+BUY rank. Percentiles are computed only within the companies left after the universe filters, so every filter
+changes the result.
 """)
+    st.markdown("**Data coverage in the current universe**")
+    cov = (u[list(MEASURES)].notna().mean() * 100).rename("% of companies with the measure").to_frame()
+    cf = px.bar(cov.reset_index(), x="index", y="% of companies with the measure", text_auto=".0f",
+                color_discrete_sequence=[BLUE])
+    cf.update_layout(**PLOT, height=300, xaxis_title=None, yaxis_range=[0, 100])
+    st.plotly_chart(cf, width="stretch")
+    st.caption(f"Data: Yahoo Finance via yfinance · {len(raw):,} companies in universe.csv · built in Google Colab.")
