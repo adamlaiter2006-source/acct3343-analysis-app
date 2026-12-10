@@ -121,6 +121,16 @@ def add_measures(df):
     d["X4"], d["X5"] = d["market_equity"] / tl, d["revenue"] / ta
     d["AltmanZ"] = 1.2 * d["X1"] + 1.4 * d["X2"] + 3.3 * d["X3"] + 0.6 * d["X4"] + 1.0 * d["X5"]
     d["mcap"] = d["market_cap_now"].fillna(d["market_equity"])
+
+    # Currency guard: B/M and Altman X4 compare a USD share price with book values. For companies that
+    # report in another currency (foreign ADRs: KRW, EUR, BRL, ...) that comparison is meaningless, so
+    # those measures are set to missing. STA, SNOA, PMAN and GPA are unit-free ratios and stay valid.
+    if "financial_currency" in d.columns:
+        d["usd_reporter"] = d["financial_currency"].eq("USD")
+        for m in ["BM", "AltmanZ", "X4"]:
+            d[m] = d[m].where(d["usd_reporter"])
+    else:
+        d["usd_reporter"] = True
     return d
 
 
@@ -295,8 +305,10 @@ with tabs[1]:
     st.markdown(f"### {row['ticker']} · {row['company_name']}  "
                 f"<span class='chip' style='color:{status_color};border-color:{status_color}'>{row['Group']}</span>",
                 unsafe_allow_html=True)
+    cur = row.get("financial_currency", "USD")
     st.caption(f"{row['sector']} · {row['industry']} · FY end {row['fiscal_period_end']} · "
-               f"market cap ${row['mcap'] / 1e9:,.1f}B")
+               f"market cap ${row['mcap'] / 1e9:,.1f}B · reports in {cur if isinstance(cur, str) else 'n/a'}"
+               + ("" if row["usd_reporter"] else " (B/M and Altman Z not computed: currency mismatch)"))
 
     chips = ""
     for f, name in zip(FLAGS, ["STA", "SNOA", "PMAN", "Altman Z"]):
@@ -464,6 +476,11 @@ on a weighted average of the two percentiles. Any SELL-flagged company is remove
 the balance sheet (course rule for SNOA). A measure that cannot be computed shows as n/a and never raises a flag or a
 BUY rank. Percentiles are computed only within the companies left after the universe filters, so every filter
 changes the result.
+
+**Currency guard.** About 13% of the universe are foreign companies (ADRs) that report in their home currency
+(CAD, EUR, KRW, BRL, ...) while their share price is in USD. Book-to-market and Altman Z (X4 = market equity /
+liabilities) would mix currencies for them, so those two measures are left missing for non-USD reporters. Their
+accrual, SNOA and Beneish measures are unit-free ratios and are still used.
 """)
     st.markdown("**Data coverage in the current universe**")
     cov = (u[list(MEASURES)].notna().mean() * 100).rename("% of companies with the measure").to_frame()
