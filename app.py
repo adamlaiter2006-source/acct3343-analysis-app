@@ -439,16 +439,83 @@ with tabs[4]:
 
 # ---------------------------------------------------------------- tab 6 · conclusions
 with tabs[5]:
+    st.caption("Written for the course default settings (top 10% cutoffs, Altman Z < 1.81, at least 2 flags for SELL; "
+               "GPA ≥ 70th and B/M ≥ 50th percentile for BUY). Moving the sliders changes the lists, not these cases.")
+
+    def case(side, title, tags, body, verdict):
+        color = RED if side == "SELL" else BLUE
+        st.markdown(f"""<div style="border:1px solid #24314f;border-left:4px solid {color};border-radius:12px;
+        padding:14px 18px;margin:10px 0;background:#0f172d">
+        <div style="font-family:'Space Grotesk',sans-serif;font-size:1.25rem;font-weight:700">{title}</div>
+        <div style="margin:4px 0 10px">{tags}</div>{body}
+        <div style="margin-top:10px;padding:8px 12px;border-radius:8px;background:{color}1a"><b>Verdict:</b> {verdict}</div>
+        </div>""", unsafe_allow_html=True)
+
+    def chip(t, kind="red"):
+        return f"<span class='chip {kind}'>{t}</span>"
+
+    st.markdown("### 🚩 SELL cases")
+    c1, c2 = st.columns(2)
+    with c1:
+        case("SELL", "TransDigm Group (TDG)",
+             chip("🚩 STA top 10%") + chip("🚩 SNOA 0.81") + chip("🚩 Altman Z 1.66") + chip("PMAN 0.013", "ok"),
+             """<p>TransDigm trips three of four red flags: accruals in the top decile, net operating assets equal to
+             81% of total assets, and an Altman Z of 1.66, below the 1.81 distress cutoff. Its Beneish PMAN is low (0.013),
+             so the screen is <b>not</b> pointing to manipulation. It is pointing to a balance sheet built from
+             acquisitions and debt.</p>
+             <p>TransDigm grows by buying aerospace parts makers and funds large special dividends with borrowing. That
+             leaves goodwill-heavy operating assets (high SNOA) and heavy leverage (low Z). The business is very
+             profitable, but the stock price assumes the debt-funded model keeps working. A downturn in air travel or
+             higher refinancing costs would hit a company whose Z score is already in the distress zone.</p>""",
+             "SELL candidate, on financial-risk grounds rather than an accounting-fraud concern. Next checks: the debt "
+             "maturity schedule and the share of total assets that is goodwill.")
+    with c2:
+        case("SELL", "Ford Motor Company (F)",
+             chip("🚩 PMAN 0.912") + chip("🚩 Altman Z 0.80") + chip("STA −0.102", "ok") + chip("SNOA 0.62", "ok"),
+             """<p>Ford trips two red flags. Its manipulation probability is in the top decile of the screen, and its
+             Altman Z is deep in the distress zone. Taken at face value, that combination says to avoid the stock.</p>
+             <p>The two flags need to be read differently. Ford's low Z is partly a product of its business model: Ford
+             Credit, its in-house lending arm, puts large amounts of debt on the consolidated balance sheet. That drags
+             down X4 (market equity / liabilities) and X1 (working capital / assets). Altman built Z on manufacturers
+             without captive finance arms, so it overstates Ford's distress. The PMAN flag is the more interesting one:
+             the Forensic Lab's Beneish chart shows which indices push it up, and those are the ones to investigate.</p>""",
+             "SELL candidate, medium conviction. The distress signal is overstated, but a high manipulation probability "
+             "at a cyclical automaker is enough to stay away. Next check: whether the flagged Beneish indices are driven "
+             "by Ford Credit's loan book rather than the auto business.")
+
+    st.markdown("### 💎 BUY cases")
+    c3, c4 = st.columns(2)
+    with c3:
+        case("BUY", "Universal Health Services (UHS)",
+             chip("GPA 1.01 · p99", "ok") + chip("B/M 0.55 · p83", "ok") + chip("Altman Z 3.29", "ok") + chip("0 red flags", "ok"),
+             """<p>UHS ranks in the 99th percentile for gross profitability and the 83rd percentile for book-to-market.
+             It is a highly profitable business priced cheaply relative to its book value. It raises no SELL red flags,
+             and its Altman Z of 3.29 is in the safe zone, so the low price is not a distress signal.</p>
+             <p>One caveat: hospital operators report a thin cost-of-revenue line, which can inflate GPA, so
+             profitability should be confirmed with operating margin. Even allowing for that, the market seems to be
+             pricing UHS like a riskier company than its statements suggest.</p>""",
+             "BUY candidate. Next check: operating margin and cash conversion over the last three to five years.")
+    with c4:
+        case("BUY", "Target Corporation (TGT)",
+             chip("GPA 0.49 · p88", "ok") + chip("B/M 0.34 · p67", "ok") + chip("Altman Z 2.91", "ok") + chip("0 red flags", "ok"),
+             """<p>Target passes both BUY screens. It turns a high share of its assets into gross profit for a big-box
+             retailer, and its price is low relative to book value compared with the rest of the universe. Its Altman Z
+             of 2.91 sits at the edge of the safe zone, so the cheap price is not a distress signal. Its accruals and SNOA
+             are outside the red-flag range, so earnings appear to be backed by cash.</p>
+             <p>The risk is the one every retailer faces: gross margin depends on pricing power and inventory
+             management, and one bad year of markdowns can move GPA quickly. Retail is also mature and competitive, so
+             some of the cheapness may be deserved.</p>""",
+             "BUY candidate: a quality business at a value price, with clean earnings. Next check: its gross margin trend "
+             "over three to five years against Walmart and Costco, to confirm this year's GPA is not a peak.")
+
+    st.markdown("### 🧭 What the screen teaches")
     st.markdown("""
-### 🚩 SELL case
-*(Written by Adam.)*
-
-_To be written._
-
-### 💎 BUY case
-*(Written by Adam.)*
-
-_To be written._
+- **Flags need context.** TransDigm's and Ford's red flags come from capital structure (acquisition debt, a captive
+  finance arm), not from evidence of manipulation. The Forensic Lab exists to tell those cases apart.
+- **Cheap is not enough.** Both BUY names also clear the quality screen (GPA) and carry no accrual or distress flags.
+  Cheapness without quality is often a value trap.
+- **Model limits are part of the analysis.** Altman Z was built on manufacturers, and GPA can be inflated in service
+  industries. The Sensitivity tab shows which SELL names survive every reasonable cutoff.
 """)
 
 # ---------------------------------------------------------------- tab 7 · methodology
