@@ -61,6 +61,10 @@ PLOT = dict(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor=
 @st.cache_data
 def load():
     df = pd.read_csv("universe.csv").drop_duplicates("ticker").copy()
+    # One row per company: drop extra share classes (GOOG/GOOGL, BRK-A/BRK-B), keep the larger one
+    df = df.sort_values("market_cap_now", ascending=False)
+    named = df["company_name"].notna() & (df["company_name"].astype(str).str.strip() != "")
+    df = pd.concat([df[named].drop_duplicates("company_name"), df[~named]]).copy()
     df["sector"] = df["sector"].fillna("Unknown")
     df["industry"] = df["industry"].fillna("Unknown")
     return df
